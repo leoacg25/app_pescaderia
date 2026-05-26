@@ -1,0 +1,6 @@
+{
+  "name": "Lo mejor del Calibre",
+  "description": "Gestión de inventario para pescaderías, ventas fraccionables con decimales y reportes de ventas automáticos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
