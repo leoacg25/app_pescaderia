@@ -890,10 +890,16 @@ fun VentasScreen(viewModel: InventoryViewModel) {
             // Botón de Escáner
             Button(
                 onClick = { showScannerDialog = true },
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.White,
+                    contentColor = MaterialTheme.colorScheme.primary
+                ),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.height(56.dp).testTag("barcode_scanner_button")
+                modifier = Modifier
+                    .height(56.dp)
+                    .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                    .testTag("barcode_scanner_button")
             ) {
                 Icon(Icons.Rounded.QrCodeScanner, contentDescription = "Escanear Código")
                 Spacer(modifier = Modifier.width(4.dp))
