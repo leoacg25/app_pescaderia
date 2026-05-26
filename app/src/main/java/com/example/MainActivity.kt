@@ -64,6 +64,18 @@ import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.core.CameraSelector
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.common.InputImage
+import java.util.concurrent.Executors
+import androidx.core.content.ContextCompat
 
 fun printReceipt(context: Context, saleWithItems: SaleWithItems, exchangeRate: Double) {
     try {
@@ -2373,38 +2385,42 @@ fun VentasScreen(viewModel: InventoryViewModel) {
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Lente visor del escáner con rayo láser simulado
+                    // Lente visor del escáner con video de cámara real de alta precisión
                     Box(
                         modifier = Modifier
-                            .size(width = 240.dp, height = 110.dp)
-                            .background(Color.Black.copy(alpha = 0.9f), RoundedCornerShape(12.dp))
-                            .border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                            .size(width = 280.dp, height = 200.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.Black)
+                            .border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
                             .drawBehind {
-                                // Dibujamos el láser rojo/verde de escáner simulado en base al offset animado
+                                // Dibujamos el láser verde de escaneo real en base al offset animado
                                 val yPosition = size.height * laserOffset
                                 drawLine(
                                     color = Color(0xFF4CAF50),
-                                    start = Offset(x = 8f, y = yPosition),
-                                    end = Offset(x = size.width - 8, y = yPosition),
+                                    start = Offset(x = 10f, y = yPosition),
+                                    end = Offset(x = size.width - 10, y = yPosition),
                                     strokeWidth = 6f
                                 )
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                Icons.Rounded.QrCode,
-                                contentDescription = "Camara sensor",
-                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                                modifier = Modifier.size(40.dp)
-                            )
-                            Text(
-                                "SENSOR DE CÁMARA ACTIVO",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.5f),
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                        CameraScannerView(
+                            onBarcodeScanned = { barcodeValue ->
+                                val clean = barcodeValue.trim()
+                                if (clean.isNotEmpty()) {
+                                    scanCodeInput = clean
+                                    val found = products.find { it.barcode == clean }
+                                    if (found != null) {
+                                        showScannerDialog = false
+                                        productToWeigh = found
+                                        Toast.makeText(context, "Código leído: ${found.name}", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "EAN leído: $clean - No registrado", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -3749,5 +3765,141 @@ fun ReportesScreen(viewModel: InventoryViewModel) {
                 }
             }
         }
+    }
+}
+
+@androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
+@Composable
+fun CameraScannerView(
+    onBarcodeScanned: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+
+    // Register permission launcher
+    var hasCameraPermission by remember {
+        val permissionCheck = ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA)
+        mutableStateOf(permissionCheck == android.content.pm.PackageManager.PERMISSION_GRANTED)
+    }
+
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+    }
+
+    // Auto-request permission on active
+    LaunchedEffect(Unit) {
+        if (!hasCameraPermission) {
+            launcher.launch(android.Manifest.permission.CAMERA)
+        }
+    }
+
+    if (!hasCameraPermission) {
+        Box(
+            modifier = modifier
+                .background(Color.Black)
+                .padding(16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    "Se requiere permiso de la cámara para escanear",
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(
+                    onClick = { launcher.launch(android.Manifest.permission.CAMERA) },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) {
+                    Text("Otorgar permiso")
+                }
+            }
+        }
+    } else {
+        val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+        val barcodeScanner = remember { BarcodeScanning.getClient() }
+
+        var lastScannedCode by remember { mutableStateOf("") }
+        var lastScannedTime by remember { mutableLongStateOf(0L) }
+
+        DisposableEffect(Unit) {
+            onDispose {
+                cameraExecutor.shutdown()
+                barcodeScanner.close()
+            }
+        }
+
+        AndroidView(
+            factory = { ctx ->
+                val previewView = PreviewView(ctx).apply {
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                }
+
+                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                cameraProviderFuture.addListener({
+                    val cameraProvider = cameraProviderFuture.get()
+
+                    val preview = Preview.Builder().build().also {
+                        it.surfaceProvider = previewView.surfaceProvider
+                    }
+
+                    val imageAnalysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+
+                    imageAnalysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                        val mediaImage = imageProxy.image
+                        if (mediaImage != null) {
+                            val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+                            barcodeScanner.process(image)
+                                .addOnSuccessListener { barcodes ->
+                                    for (barcode in barcodes) {
+                                        val rawValue = barcode.rawValue
+                                        if (rawValue != null && rawValue.isNotBlank()) {
+                                            val currentTime = System.currentTimeMillis()
+                                            if (rawValue != lastScannedCode || currentTime - lastScannedTime > 2500) {
+                                                lastScannedCode = rawValue
+                                                lastScannedTime = currentTime
+                                                onBarcodeScanned(rawValue)
+                                            }
+                                            break
+                                        }
+                                    }
+                                }
+                                .addOnFailureListener {
+                                    // Ignore failures
+                                }
+                                .addOnCompleteListener {
+                                    imageProxy.close()
+                                }
+                        } else {
+                            imageProxy.close()
+                        }
+                    }
+
+                    val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+
+                    try {
+                        cameraProvider.unbindAll()
+                        cameraProvider.bindToLifecycle(
+                            lifecycleOwner,
+                            cameraSelector,
+                            preview,
+                            imageAnalysis
+                        )
+                    } catch (exc: Exception) {
+                        android.util.Log.e("CameraScannerView", "Error in CameraX binding", exc)
+                    }
+
+                }, ContextCompat.getMainExecutor(ctx))
+
+                previewView
+            },
+            modifier = modifier
+        )
     }
 }
